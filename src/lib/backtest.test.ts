@@ -95,6 +95,32 @@ describe('runBacktest math', () => {
     expect(result.equityCurve[0]).toBe(5000);
   });
 
+  it('ends the equity curve on final capital after an end-of-data close', () => {
+    const prices = [
+      100, 100, 100, 100, 100, 100, 100, 100, 102, 104, 108, 110, 111,
+    ];
+    const settings = { ...DEFAULT_SETTINGS, minConfidence: 70, takeProfitPct: 60, stopLossPct: 30 };
+    const result = runBacktest(points(prices), settings, 10000);
+    expect(result.trades.length).toBeGreaterThanOrEqual(1);
+    expect(result.trades[result.trades.length - 1].exitReason).toBe('end-of-data');
+    expect(result.equityCurve[result.equityCurve.length - 1]).toBe(
+      Math.round((10000 + result.totalPnlUsd) * 100) / 100,
+    );
+  });
+
+  it('ignores zero and NaN prices instead of producing Infinity returns', () => {
+    const prices = [100, 100, 100, 100, 100, 100, 100, 100, 0, Number.NaN, 108, 112, 116];
+    const result = runBacktest(points(prices), DEFAULT_SETTINGS, 10000);
+    expect(Number.isFinite(result.totalReturnPct)).toBe(true);
+    expect(Number.isFinite(result.totalPnlUsd)).toBe(true);
+    for (const value of result.equityCurve) expect(Number.isFinite(value)).toBe(true);
+  });
+
+  it('backtestEntryConfidence returns 0 when a lookback price is zero', () => {
+    const prices = [100, 100, 100, 0, 100, 100, 100, 100, 102, 104, 108];
+    expect(backtestEntryConfidence(prices, 10).confidence).toBe(0);
+  });
+
   it('runs on the built-in demo series for every tracked coin without throwing', () => {
     for (const id of ['solana', 'bonk', 'tensor', 'helium']) {
       const result = runBacktest(demoChart(id), DEFAULT_SETTINGS, 10000);

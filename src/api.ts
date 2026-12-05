@@ -34,34 +34,52 @@ interface RawMarket {
   sparkline_in_7d?: { price: number[] };
 }
 
-function toMarketCoin(raw: RawMarket): MarketCoin {
+function finiteOr(value: number | null | undefined, fallback: number): number {
+  return typeof value === 'number' && Number.isFinite(value) ? value : fallback;
+}
+
+function toMarketCoin(raw: RawMarket): MarketCoin | null {
+  const price = finiteOr(raw.current_price, 0);
+  if (!raw.id || !raw.symbol || !raw.name || price <= 0) return null;
   return {
     id: raw.id,
-    symbol: (raw.symbol || '').toUpperCase(),
+    symbol: raw.symbol.toUpperCase(),
     name: raw.name,
     image: raw.image,
-    currentPrice: raw.current_price || 0,
-    marketCap: raw.market_cap || 0,
-    totalVolume: raw.total_volume || 0,
-    priceChange1h: raw.price_change_percentage_1h_in_currency ?? 0,
-    priceChange24h: raw.price_change_percentage_24h_in_currency ?? raw.price_change_percentage_24h ?? 0,
-    priceChange7d: raw.price_change_percentage_7d_in_currency ?? 0,
-    high24h: raw.high_24h || raw.current_price || 0,
-    low24h: raw.low_24h || raw.current_price || 0,
-    athChangePct: raw.ath_change_percentage ?? 0,
-    sparkline: raw.sparkline_in_7d?.price || [],
+    currentPrice: price,
+    marketCap: finiteOr(raw.market_cap, 0),
+    totalVolume: finiteOr(raw.total_volume, 0),
+    priceChange1h: finiteOr(raw.price_change_percentage_1h_in_currency, 0),
+    priceChange24h: finiteOr(
+      raw.price_change_percentage_24h_in_currency ?? raw.price_change_percentage_24h,
+      0,
+    ),
+    priceChange7d: finiteOr(raw.price_change_percentage_7d_in_currency, 0),
+    high24h: finiteOr(raw.high_24h, price),
+    low24h: finiteOr(raw.low_24h, price),
+    athChangePct: finiteOr(raw.ath_change_percentage, 0),
+    sparkline: (raw.sparkline_in_7d?.price || []).filter(
+      (v) => Number.isFinite(v) && v > 0,
+    ),
   };
 }
 
 async function proxyGet(params: Record<string, string>): Promise<unknown> {
   const query = new URLSearchParams(params).toString();
-  const res = await fetch('/api/coingecko?' + query, {
-    headers: { accept: 'application/json' },
-  });
-  if (!res.ok) {
-    throw new Error('Proxy returned status ' + res.status);
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 15000);
+  try {
+    const res = await fetch('/api/coingecko?' + query, {
+      headers: { accept: 'application/json' },
+      signal: controller.signal,
+    });
+    if (!res.ok) {
+      throw new Error('Proxy returned status ' + res.status);
+    }
+    return await res.json();
+  } finally {
+    clearTimeout(timer);
   }
-  return res.json();
 }
 
 export async function fetchMarkets(): Promise<MarketsResult> {
@@ -74,8 +92,14 @@ export async function fetchMarkets(): Promise<MarketsResult> {
     if (!Array.isArray(data) || data.length === 0) {
       throw new Error('Empty markets response');
     }
+    const coins = data
+      .map(toMarketCoin)
+      .filter((c): c is MarketCoin => c !== null);
+    if (coins.length === 0) {
+      throw new Error('No usable markets response');
+    }
     return {
-      coins: data.map(toMarketCoin),
+      coins,
       source: 'live',
       fetchedAt: Date.now(),
       note: 'Live CoinGecko data through the server proxy',
@@ -111,9 +135,16 @@ export async function fetchChart(coinId: string): Promise<{ points: PricePoint[]
       vs_currency: 'usd',
       days: '30',
     })) as { prices?: Array<[number, number]>; total_volumes?: Array<[number, number]> };
-    const prices = data.prices || [];
+    const prices = (data.prices || []).filter(
+      ([t, price]) => Number.isFinite(t) && Number.isFinite(price) && price > 0,
+    );
     if (prices.length < 30) throw new Error('Chart too short');
-    const volumes = new Map((data.total_volumes || []).map(([t, v]) => [t, v]));
+    prices.sort((a, b) => a[0] - b[0]);
+    const volumes = new Map(
+      (data.total_volumes || [])
+        .filter(([t, v]) => Number.isFinite(t) && Number.isFinite(v))
+        .map(([t, v]) => [t, v]),
+    );
     return {
       points: prices.map(([t, price]) => ({ t, price, volume: volumes.get(t) })),
       source: 'live',

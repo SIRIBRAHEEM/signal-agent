@@ -82,13 +82,21 @@ export function clampConfidence(value: number): number {
  */
 export function volumeSpikeRatio(coin: MarketCoin, allCoins: MarketCoin[]): number {
   const turnovers = allCoins
-    .filter((c) => c.marketCap > 0)
+    .filter((c) => c.marketCap > 0 && Number.isFinite(c.totalVolume))
     .map((c) => c.totalVolume / c.marketCap)
+    .filter((v) => Number.isFinite(v))
     .sort((a, b) => a - b);
-  if (turnovers.length === 0 || coin.marketCap <= 0) return 1;
+  if (
+    turnovers.length === 0 ||
+    coin.marketCap <= 0 ||
+    !Number.isFinite(coin.totalVolume)
+  ) {
+    return 1;
+  }
   const median = turnovers[Math.floor(turnovers.length / 2)];
-  if (median <= 0) return 1;
-  return coin.totalVolume / coin.marketCap / median;
+  if (!Number.isFinite(median) || median <= 0) return 1;
+  const ratio = coin.totalVolume / coin.marketCap / median;
+  return Number.isFinite(ratio) ? ratio : 1;
 }
 
 export function isVolumeSpike(coin: MarketCoin, allCoins: MarketCoin[]): boolean {
@@ -100,16 +108,17 @@ export function isVolumeSpike(coin: MarketCoin, allCoins: MarketCoin[]): boolean
  * size. Returns 0-100. Below 30 reads oversold, above 70 overbought.
  */
 export function rsiProxy(sparkline: number[]): number {
-  if (sparkline.length < 3) return 50;
+  const clean = sparkline.filter((v) => Number.isFinite(v));
+  if (clean.length < 3) return 50;
   let gains = 0;
   let losses = 0;
-  for (let i = 1; i < sparkline.length; i += 1) {
-    const diff = sparkline[i] - sparkline[i - 1];
+  for (let i = 1; i < clean.length; i += 1) {
+    const diff = clean[i] - clean[i - 1];
     if (diff >= 0) gains += diff;
     else losses += -diff;
   }
   const total = gains + losses;
-  if (total === 0) return 50;
+  if (!Number.isFinite(total) || total === 0) return 50;
   return clampConfidence((gains / total) * 100);
 }
 
@@ -119,8 +128,11 @@ function distanceFromHighPct(coin: MarketCoin): number {
 }
 
 function fmtPct(value: number): string {
-  const sign = value > 0 ? '+' : '';
-  return sign + value.toFixed(1) + '%';
+  if (!Number.isFinite(value)) return '0.0%';
+  const rounded = Math.round(value * 10) / 10;
+  const clean = rounded === 0 ? 0 : rounded;
+  const sign = clean > 0 ? '+' : '';
+  return sign + clean.toFixed(1) + '%';
 }
 
 let signalCounter = 0;
@@ -157,7 +169,14 @@ export function detectSignals(coins: MarketCoin[], now: number = Date.now()): Si
   const signals: Signal[] = [];
 
   for (const coin of coins) {
-    if (coin.currentPrice <= 0 || coin.marketCap <= 0) continue;
+    if (
+      !Number.isFinite(coin.currentPrice) ||
+      coin.currentPrice <= 0 ||
+      !Number.isFinite(coin.marketCap) ||
+      coin.marketCap <= 0
+    ) {
+      continue;
+    }
 
     const spikeRatio = volumeSpikeRatio(coin, coins);
     const rsi = rsiProxy(coin.sparkline);
@@ -249,13 +268,25 @@ export function positionSizeUsd(
   settings: RiskSettings,
   confidence: number,
 ): number {
-  const maxUsd = (portfolioUsd * settings.maxPositionPct) / 100;
+  if (!Number.isFinite(portfolioUsd) || portfolioUsd <= 0) return 0;
+  const pct = Number.isFinite(settings.maxPositionPct)
+    ? Math.max(0, Math.min(100, settings.maxPositionPct))
+    : 0;
+  const maxUsd = (portfolioUsd * pct) / 100;
   const scale = clampConfidence(confidence) / 100;
   return Math.round(maxUsd * scale * 100) / 100;
 }
 
 export function pnlFor(position: PaperPosition, currentPrice: number): { pnlUsd: number; pnlPct: number } {
-  if (position.entryPrice <= 0) return { pnlUsd: 0, pnlPct: 0 };
+  if (
+    position.entryPrice <= 0 ||
+    !Number.isFinite(position.entryPrice) ||
+    !Number.isFinite(currentPrice) ||
+    currentPrice <= 0 ||
+    !Number.isFinite(position.sizeUsd)
+  ) {
+    return { pnlUsd: 0, pnlPct: 0 };
+  }
   const pnlPct = ((currentPrice - position.entryPrice) / position.entryPrice) * 100;
   const pnlUsd = position.sizeUsd * (pnlPct / 100);
   return {
@@ -275,6 +306,8 @@ export function closeReasonFor(
   return null;
 }
 
+let positionCounter = 0;
+
 export function openPosition(
   signal: Signal,
   portfolioUsd: number,
@@ -282,8 +315,9 @@ export function openPosition(
   now: number = Date.now(),
 ): PaperPosition {
   const sizeUsd = positionSizeUsd(portfolioUsd, settings, signal.confidence);
+  positionCounter += 1;
   return {
-    id: 'pos-' + signal.coinId + '-' + now,
+    id: 'pos-' + signal.coinId + '-' + now + '-' + positionCounter,
     coinId: signal.coinId,
     symbol: signal.symbol,
     entryPrice: signal.price,

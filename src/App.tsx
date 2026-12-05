@@ -46,10 +46,12 @@ function save(key: string, value: unknown) {
 }
 
 function fmtUsd(value: number): string {
+  if (!Number.isFinite(value)) return '$0';
   return (value < 0 ? '-$' : '$') + Math.abs(value).toLocaleString('en-US', { maximumFractionDigits: 2 });
 }
 
 function fmtPrice(value: number): string {
+  if (!Number.isFinite(value) || value < 0) return 'n/a';
   if (value >= 100) return '$' + value.toFixed(2);
   if (value >= 1) return '$' + value.toFixed(3);
   if (value >= 0.01) return '$' + value.toFixed(4);
@@ -57,7 +59,49 @@ function fmtPrice(value: number): string {
 }
 
 function fmtPct(value: number): string {
-  return (value > 0 ? '+' : '') + value.toFixed(1) + '%';
+  if (!Number.isFinite(value)) return '0.0%';
+  const rounded = Math.round(value * 10) / 10;
+  const clean = rounded === 0 ? 0 : rounded;
+  return (clean > 0 ? '+' : '') + clean.toFixed(1) + '%';
+}
+
+const SETTING_RANGES: Record<keyof RiskSettings, [number, number]> = {
+  maxPositionPct: [1, 50],
+  stopLossPct: [1, 30],
+  takeProfitPct: [2, 60],
+  minConfidence: [0, 100],
+};
+
+function cleanSettings(raw: Partial<RiskSettings> | null | undefined): RiskSettings {
+  const out = { ...DEFAULT_SETTINGS };
+  if (!raw || typeof raw !== 'object') return out;
+  for (const key of Object.keys(SETTING_RANGES) as Array<keyof RiskSettings>) {
+    const value = raw[key];
+    if (typeof value === 'number' && Number.isFinite(value)) {
+      const [min, max] = SETTING_RANGES[key];
+      out[key] = Math.max(min, Math.min(max, value));
+    }
+  }
+  return out;
+}
+
+const SIGNAL_KINDS = ['momentum', 'volume-spike', 'oversold-bounce', 'trend'];
+
+function cleanPositions(raw: unknown): PaperPosition[] {
+  if (!Array.isArray(raw)) return [];
+  return raw.filter(
+    (p): p is PaperPosition =>
+      !!p &&
+      typeof p === 'object' &&
+      typeof (p as PaperPosition).id === 'string' &&
+      typeof (p as PaperPosition).coinId === 'string' &&
+      typeof (p as PaperPosition).symbol === 'string' &&
+      Number.isFinite((p as PaperPosition).entryPrice) &&
+      (p as PaperPosition).entryPrice > 0 &&
+      Number.isFinite((p as PaperPosition).sizeUsd) &&
+      ((p as PaperPosition).status === 'open' || (p as PaperPosition).status === 'closed') &&
+      SIGNAL_KINDS.includes((p as PaperPosition).signalKind),
+  );
 }
 
 function fmtTime(ts: number): string {
@@ -78,8 +122,12 @@ export default function App() {
   const [sourceNote, setSourceNote] = useState('');
   const [trending, setTrending] = useState<string[]>([]);
   const [log, setLog] = useState<LogEntry[]>(() => load('signalagent-log', []));
-  const [positions, setPositions] = useState<PaperPosition[]>(() => load('signalagent-positions', []));
-  const [settings, setSettings] = useState<RiskSettings>(() => load('signalagent-settings', DEFAULT_SETTINGS));
+  const [positions, setPositions] = useState<PaperPosition[]>(() =>
+    cleanPositions(load<unknown>('signalagent-positions', [])),
+  );
+  const [settings, setSettings] = useState<RiskSettings>(() =>
+    cleanSettings(load<Partial<RiskSettings> | null>('signalagent-settings', null)),
+  );
   const [autoTrade, setAutoTrade] = useState<boolean>(() => load('signalagent-autotrade', false));
   const [autoScan, setAutoScan] = useState<boolean>(() => load('signalagent-autoscan', false));
   const [scanning, setScanning] = useState(false);
@@ -89,7 +137,9 @@ export default function App() {
   const [backtestSource, setBacktestSource] = useState<DataSource>('demo');
   const [backtesting, setBacktesting] = useState(false);
 
-  const logIdRef = useRef(1);
+  const logIdRef = useRef(
+    log.reduce((max, entry) => Math.max(max, Number.isFinite(entry.id) ? entry.id : 0), 0) + 1,
+  );
   const stateRef = useRef({ positions, settings, autoTrade });
   stateRef.current = { positions, settings, autoTrade };
 
@@ -203,16 +253,21 @@ export default function App() {
   const runBacktestNow = useCallback(async () => {
     setBacktesting(true);
     addLog('info', 'Backtest started on 30 day chart data for ' + backtestCoin + '.');
-    const { points, source: chartSource } = await fetchChart(backtestCoin);
-    const result = runBacktest(points, settings, STARTING_CAPITAL);
-    setBacktest(result);
-    setBacktestSource(chartSource);
-    addLog(
-      'signal',
-      'Backtest done: ' + result.trades.length + ' trades, win rate ' + result.winRatePct + '%, total return ' +
-        fmtPct(result.totalReturnPct) + ' (' + fmtUsd(result.totalPnlUsd) + ').',
-    );
-    setBacktesting(false);
+    try {
+      const { points, source: chartSource } = await fetchChart(backtestCoin);
+      const result = runBacktest(points, settings, STARTING_CAPITAL);
+      setBacktest(result);
+      setBacktestSource(chartSource);
+      addLog(
+        'signal',
+        'Backtest done: ' + result.trades.length + ' trades, win rate ' + result.winRatePct + '%, total return ' +
+          fmtPct(result.totalReturnPct) + ' (' + fmtUsd(result.totalPnlUsd) + ').',
+      );
+    } catch {
+      addLog('warn', 'Backtest failed. Keeping the previous result.');
+    } finally {
+      setBacktesting(false);
+    }
   }, [backtestCoin, settings, addLog]);
 
   const priceByCoin = useMemo(() => new Map(coins.map((c) => [c.id, c.currentPrice])), [coins]);
@@ -227,7 +282,9 @@ export default function App() {
   );
 
   const updateSetting = (key: keyof RiskSettings, value: number) => {
-    const next = { ...settings, [key]: value };
+    if (!Number.isFinite(value)) return;
+    const [min, max] = SETTING_RANGES[key];
+    const next = { ...settings, [key]: Math.max(min, Math.min(max, value)) };
     setSettings(next);
     save('signalagent-settings', next);
   };

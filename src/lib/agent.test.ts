@@ -148,6 +148,64 @@ describe('rsiProxy', () => {
     expect(rsiProxy([6, 5, 4, 3, 2, 1])).toBe(0);
     expect(rsiProxy([5, 5, 5])).toBe(50);
   });
+
+  it('ignores non-finite sparkline points instead of reading 0', () => {
+    expect(rsiProxy([100, Number.NaN, 90])).toBe(50);
+    expect(rsiProxy([1, 2, Number.NaN, 4, 5, 6])).toBe(100);
+  });
+});
+
+describe('bad data guards', () => {
+  it('skips coins with a NaN price in detectSignals', () => {
+    const bad = coin({ currentPrice: Number.NaN, priceChange24h: 20, priceChange1h: 2 });
+    expect(detectSignals([bad], 1000)).toHaveLength(0);
+  });
+
+  it('volumeSpikeRatio returns 1 for NaN volume', () => {
+    const bad = coin({ totalVolume: Number.NaN });
+    expect(volumeSpikeRatio(bad, [bad, coin({ id: 'b' })])).toBe(1);
+  });
+
+  it('positionSizeUsd returns 0 for a NaN portfolio', () => {
+    expect(positionSizeUsd(Number.NaN, DEFAULT_SETTINGS, 90)).toBe(0);
+    expect(positionSizeUsd(-100, DEFAULT_SETTINGS, 90)).toBe(0);
+  });
+
+  it('pnlFor returns zeros for a NaN current price', () => {
+    const signal: Signal = {
+      id: 'sig-nan',
+      coinId: 'solana',
+      symbol: 'SOL',
+      name: 'Solana',
+      kind: 'momentum',
+      side: 'long',
+      confidence: 80,
+      price: 100,
+      reasons: ['test'],
+      createdAt: 1000,
+    };
+    const position = openPosition(signal, 10000, DEFAULT_SETTINGS, 2000);
+    expect(pnlFor(position, Number.NaN)).toEqual({ pnlUsd: 0, pnlPct: 0 });
+    expect(closeReasonFor(position, Number.NaN, DEFAULT_SETTINGS)).toBeNull();
+  });
+
+  it('openPosition gives unique ids in the same millisecond', () => {
+    const signal: Signal = {
+      id: 'sig-id',
+      coinId: 'solana',
+      symbol: 'SOL',
+      name: 'Solana',
+      kind: 'trend',
+      side: 'long',
+      confidence: 80,
+      price: 100,
+      reasons: ['test'],
+      createdAt: 1000,
+    };
+    const a = openPosition(signal, 10000, DEFAULT_SETTINGS, 2000);
+    const b = openPosition(signal, 10000, DEFAULT_SETTINGS, 2000);
+    expect(a.id).not.toBe(b.id);
+  });
 });
 
 describe('position sizing by risk settings', () => {

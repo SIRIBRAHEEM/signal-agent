@@ -6,15 +6,16 @@ interface SparklineProps {
 }
 
 export function Sparkline({ values, width = 96, height = 28, positive }: SparklineProps) {
-  if (values.length < 2) return null;
-  const min = Math.min(...values);
-  const max = Math.max(...values);
+  const clean = values.filter((v) => Number.isFinite(v));
+  if (clean.length < 2) return null;
+  const min = Math.min(...clean);
+  const max = Math.max(...clean);
   const range = max - min || 1;
-  const stepX = width / (values.length - 1);
-  const points = values
+  const stepX = width / (clean.length - 1);
+  const points = clean
     .map((v, i) => (i * stepX).toFixed(1) + ',' + (height - 2 - ((v - min) / range) * (height - 4)).toFixed(1))
     .join(' ');
-  const up = positive ?? values[values.length - 1] >= values[0];
+  const up = positive ?? clean[clean.length - 1] >= clean[0];
   return (
     <svg width={width} height={height} viewBox={'0 0 ' + width + ' ' + height} aria-hidden="true">
       <polyline
@@ -36,15 +37,16 @@ interface EquityChartProps {
 }
 
 export function EquityChart({ values, width = 560, height = 120 }: EquityChartProps) {
-  if (values.length < 2) return null;
-  const min = Math.min(...values);
-  const max = Math.max(...values);
+  const clean = values.filter((v) => Number.isFinite(v));
+  if (clean.length < 2) return null;
+  const min = Math.min(...clean);
+  const max = Math.max(...clean);
   const range = max - min || 1;
-  const stepX = width / (values.length - 1);
-  const line = values
+  const stepX = width / (clean.length - 1);
+  const line = clean
     .map((v, i) => (i * stepX).toFixed(1) + ',' + (height - 6 - ((v - min) / range) * (height - 12)).toFixed(1))
     .join(' ');
-  const up = values[values.length - 1] >= values[0];
+  const up = clean[clean.length - 1] >= clean[0];
   const color = up ? '#2563eb' : '#dc2626';
   const area = '0,' + height + ' ' + line + ' ' + width + ',' + height;
   return (

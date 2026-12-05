@@ -65,7 +65,15 @@ function rsiFromSeries(prices: number[], endExclusive: number, period: number): 
  * Returns a confidence score, or 0 for no entry.
  */
 export function backtestEntryConfidence(prices: number[], index: number): { confidence: number; reason: string } {
-  if (index < 8) return { confidence: 0, reason: '' };
+  if (index < 8 || index >= prices.length) return { confidence: 0, reason: '' };
+  const denominators = [prices[index - 1], prices[index - 3], prices[index - 7]];
+  if (
+    !Number.isFinite(prices[index]) ||
+    prices[index] <= 0 ||
+    denominators.some((d) => !Number.isFinite(d) || d <= 0)
+  ) {
+    return { confidence: 0, reason: '' };
+  }
   const price = prices[index];
   const prev = prices[index - 1];
   const dayMove = ((price - prices[index - 1]) / prices[index - 1]) * 100;
@@ -100,7 +108,9 @@ export function runBacktest(
   settings: RiskSettings,
   startingCapital: number = 10000,
 ): BacktestResult {
-  const prices = points.map((p) => p.price);
+  const prices = points
+    .map((p) => p.price)
+    .filter((price) => Number.isFinite(price) && price > 0);
   const trades: BacktestTrade[] = [];
   const equityCurve: number[] = [startingCapital];
   let capital = startingCapital;
@@ -146,7 +156,12 @@ export function runBacktest(
     equityCurve.push(Math.round(capital * 100) / 100);
   }
 
-  if (open) closeTrade(prices.length - 1, 'end-of-data');
+  if (open) {
+    closeTrade(prices.length - 1, 'end-of-data');
+    // The final candle pushed its equity point before this close,
+    // so refresh it or the curve ends on stale capital.
+    equityCurve[equityCurve.length - 1] = Math.round(capital * 100) / 100;
+  }
 
   const wins = trades.filter((t) => t.pnlUsd > 0).length;
   const losses = trades.filter((t) => t.pnlUsd <= 0).length;
